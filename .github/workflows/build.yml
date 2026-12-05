@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Compila MalpicaApps App01..App15 y las engorda con un asset de relleno.
+# Uso:  ./build_all.sh [TAMANO_MB=50] [debug|release]
+# Coloca este script en la carpeta MalpicaApps/ (donde están los AppXX_*.zip).
+set -u
+SIZE_MB="${1:-50}"
+MODE="${2:-debug}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+WORK="$HERE/_build"
+OUT="$HERE/APKs_pesadas"
+mkdir -p "$WORK" "$OUT"
+
+# --- Entorno: SDK y JDK ---
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+[ -d "$SDK" ] || { echo "No encuentro el Android SDK. Define ANDROID_HOME."; exit 1; }
+AS_JBR="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+if [ -z "${JAVA_HOME:-}" ] && [ -d "$AS_JBR" ]; then export JAVA_HOME="$AS_JBR"; fi
+echo "SDK: $SDK | JAVA_HOME: ${JAVA_HOME:-sistema} | Relleno: ${SIZE_MB} MB | Modo: $MODE"
+
+TASK="assembleDebug"; [ "$MODE" = "release" ] && TASK="assembleRelease"
+
+# --- Descomprimir todo ---
+for z in "$HERE"/App0[1-9]_*.zip "$HERE"/App1[0-5]_*.zip; do
+  n="$(basename "$z" .zip)"
+  [ -d "$WORK/$n" ] || { mkdir -p "$WORK/$n"; unzip -q -o "$z" -d "$WORK/$n"; }
+done
+
+# Wrapper de referencia (App11 trae gradlew + jar con Gradle 8.7)
+REF="$(find "$WORK/App11_DadoApp" -name gradlew | head -1)"; REF="$(dirname "$REF")"
+
+ok=(); fail=()
+for dir in "$WORK"/App*/; do
+  n="$(basename "$dir")"
+  num="${n:3:2}"; [[ "$num" =~ ^(0[1-9]|1[0-5])$ ]] || continue
+  root="$(dirname "$(find "$dir" -name 'settings.gradle*' | head -1)")"
+  echo; echo "=== $n ==="
+  echo "sdk.dir=$SDK" > "$root/local.properties"
+
+  # Si el proyecto no trae wrapper, copiar el de App11 (Gradle 8.7)
+  if [ ! -f "$root/gradlew" ]; then
+    cp "$REF/gradlew" "$root/"; mkdir -p "$root/gradle/wrapper"
+    cp "$REF/gradle/wrapper/"* "$root/gradle/wrapper/"
+  fi
+  chmod +x "$root/gradlew"
+
+  # Relleno incompresible (aleatorio) -> el APK crece ~SIZE_MB
+  mkdir -p "$root/app/src/main/assets"
+  dd if=/dev/urandom of="$root/app/src/main/assets/padding.bin" bs=1048576 count="$SIZE_MB" 2>/dev/null
+
+  if (cd "$root" && ./gradlew --no-daemon "$TASK"); then
+    apk="$(find "$root/app/build/outputs/apk" -name '*.apk' | head -1)"
+    cp "$apk" "$OUT/${n}_${MODE}.apk" && ok+=("$n") || fail+=("$n")
+  else
+    fail+=("$n")
+  fi
+  rm -f "$root/app/src/main/assets/padding.bin"
+done
+
+echo; echo "OK (${#ok[@]}): ${ok[*]:-ninguna}"
+echo "FALLARON (${#fail[@]}): ${fail[*]:-ninguna}"
+echo "APKs en: $OUT"; ls -lh "$OUT"
