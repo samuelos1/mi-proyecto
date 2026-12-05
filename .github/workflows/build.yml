@@ -1,61 +1,53 @@
-#!/usr/bin/env bash
-# Compila MalpicaApps App01..App15 y las engorda con un asset de relleno.
-# Uso:  ./build_all.sh [TAMANO_MB=50] [debug|release]
-# Coloca este script en la carpeta MalpicaApps/ (donde están los AppXX_*.zip).
-set -u
-SIZE_MB="${1:-50}"
-MODE="${2:-debug}"
-HERE="$(cd "$(dirname "$0")" && pwd)"
-WORK="$HERE/_build"
-OUT="$HERE/APKs_pesadas"
-mkdir -p "$WORK" "$OUT"
-
-# --- Entorno: SDK y JDK ---
-SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
-[ -d "$SDK" ] || { echo "No encuentro el Android SDK. Define ANDROID_HOME."; exit 1; }
-AS_JBR="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
-if [ -z "${JAVA_HOME:-}" ] && [ -d "$AS_JBR" ]; then export JAVA_HOME="$AS_JBR"; fi
-echo "SDK: $SDK | JAVA_HOME: ${JAVA_HOME:-sistema} | Relleno: ${SIZE_MB} MB | Modo: $MODE"
-
-TASK="assembleDebug"; [ "$MODE" = "release" ] && TASK="assembleRelease"
-
-# --- Descomprimir todo ---
-for z in "$HERE"/App0[1-9]_*.zip "$HERE"/App1[0-5]_*.zip; do
-  n="$(basename "$z" .zip)"
-  [ -d "$WORK/$n" ] || { mkdir -p "$WORK/$n"; unzip -q -o "$z" -d "$WORK/$n"; }
-done
-
-# Wrapper de referencia (App11 trae gradlew + jar con Gradle 8.7)
-REF="$(find "$WORK/App11_DadoApp" -name gradlew | head -1)"; REF="$(dirname "$REF")"
-
-ok=(); fail=()
-for dir in "$WORK"/App*/; do
-  n="$(basename "$dir")"
-  num="${n:3:2}"; [[ "$num" =~ ^(0[1-9]|1[0-5])$ ]] || continue
-  root="$(dirname "$(find "$dir" -name 'settings.gradle*' | head -1)")"
-  echo; echo "=== $n ==="
-  echo "sdk.dir=$SDK" > "$root/local.properties"
-
-  # Si el proyecto no trae wrapper, copiar el de App11 (Gradle 8.7)
-  if [ ! -f "$root/gradlew" ]; then
-    cp "$REF/gradlew" "$root/"; mkdir -p "$root/gradle/wrapper"
-    cp "$REF/gradle/wrapper/"* "$root/gradle/wrapper/"
-  fi
-  chmod +x "$root/gradlew"
-
-  # Relleno incompresible (aleatorio) -> el APK crece ~SIZE_MB
-  mkdir -p "$root/app/src/main/assets"
-  dd if=/dev/urandom of="$root/app/src/main/assets/padding.bin" bs=1048576 count="$SIZE_MB" 2>/dev/null
-
-  if (cd "$root" && ./gradlew --no-daemon "$TASK"); then
-    apk="$(find "$root/app/build/outputs/apk" -name '*.apk' | head -1)"
-    cp "$apk" "$OUT/${n}_${MODE}.apk" && ok+=("$n") || fail+=("$n")
-  else
-    fail+=("$n")
-  fi
-  rm -f "$root/app/src/main/assets/padding.bin"
-done
-
-echo; echo "OK (${#ok[@]}): ${ok[*]:-ninguna}"
-echo "FALLARON (${#fail[@]}): ${fail[*]:-ninguna}"
-echo "APKs en: $OUT"; ls -lh "$OUT"
+name: Compilar apps pesadas
+on:
+  workflow_dispatch:
+    inputs:
+      paddingMb:
+        description: "MB de relleno por APK"
+        default: "50"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir:
+          - App01_Datos/App01_Datos
+          - App02_CicloDeVida/App02_CicloDeVida
+          - App03_FormulaGeneral/App03_FormulaGeneral
+          - App04_Calculadora/App04_Calculadora
+          - App05_CambioPantallas/App05_CambioPantallas
+          - App06_TresPantallas/App06_TresPantallas
+          - App07_CompuertasLogicas/App07_CompuertasLogicas
+          - App08_Tablas/App08_Tablas
+          - App09_Intents/App09_Intents
+          - App10_DatosLista/App10_DatosLista
+          - App11_DadoApp/DadoApp
+          - App12_DetectorGestos/DetectorGestos
+          - App13_GestosFragments/GestosFragments
+          - App14_AppSQL/AppSQL
+          - App15_RoomClientesRoom/AppRoom_ClientesRoom
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descomprimir proyectos
+        run: unzip -q "$(ls *Pesadas*.zip | head -1)" -d src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Aceptar licencias del SDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+      - name: Compilar
+        working-directory: src/${{ matrix.dir }}
+        run: |
+          if [ -f gradlew ]; then chmod +x gradlew; ./gradlew --no-daemon assembleDebug -PpaddingMb=${{ inputs.paddingMb || '50' }}
+          else gradle --no-daemon assembleDebug -PpaddingMb=${{ inputs.paddingMb || '50' }}; fi
+      - name: Subir APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ strategy.job-index }}
+          path: src/${{ matrix.dir }}/app/build/outputs/apk/debug/*.apk
+          compression-level: 0
